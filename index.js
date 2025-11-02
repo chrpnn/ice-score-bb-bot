@@ -1,6 +1,7 @@
 import { Telegraf } from "telegraf";
 import { createClient } from "@supabase/supabase-js";
 import "dotenv/config";
+import http from "http";
 
 // создаём подключение к Supabase
 const supabase = createClient(
@@ -129,3 +130,10 @@ bot.on("text", async (ctx) => {
 
 bot.launch();
 console.log("✅ Бот запущен и готов принимать статистику!");
+
+// Фейковый сервер для Render Web Service
+http.createServer((req, res) => {
+    res.end("Bot is running");
+}).listen(process.env.PORT || 3000, () => {
+    console.log("Слушаем порт", process.env.PORT || 3000);
+});
