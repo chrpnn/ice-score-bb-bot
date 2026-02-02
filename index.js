@@ -1,45 +1,58 @@
 import { Telegraf, Markup } from "telegraf";
 import { createClient } from "@supabase/supabase-js";
 import "dotenv/config";
-import http from "http";
 
+// --------------------
+// Supabase
+// --------------------
 const supabase = createClient(
     process.env.SUPABASE_URL,
-    process.env.SUPABASE_KEY
+    process.env.SUPABASE_KEY,
 );
+
+// --------------------
+// Bot
+// --------------------
 const bot = new Telegraf(process.env.BOT_TOKEN);
 const sessions = {};
 
+// --------------------
 // Главное меню
+// --------------------
 bot.start((ctx) => {
     ctx.reply(
         `Привет, ${ctx.from.first_name}! 🏒\nЯ бот для записи статистики игр.\n\nВыбери действие:`,
         Markup.inlineKeyboard([
             [Markup.button.callback("➕ Добавить игру", "add")],
             [Markup.button.callback("📊 Показать статистику", "stats")],
-        ])
+        ]),
     );
 });
 
+// --------------------
 // /add → начало сессии
+// --------------------
 bot.action("add", async (ctx) => {
     const userId = ctx.from.id;
     sessions[userId] = { step: 1 };
 
     await ctx.answerCbQuery();
     await ctx.editMessageText(
-        "Выбрана комната: Ветераны НХЛ.\n\n🏒 Сколько шайб ты забил?"
+        "Выбрана комната: Ветераны НХЛ.\n\n🏒 Сколько шайб ты забил?",
     );
 });
 
-// обработка текстовых сообщений (ввод шайб и пасов)
+// --------------------
+// Ввод шайб и пасов
+// --------------------
 bot.on("text", async (ctx) => {
     const userId = ctx.from.id;
-    const text = ctx.message.text.trim();
     const session = sessions[userId];
     if (!session) return;
 
-    // шаг 1 — ввод шайб
+    const text = ctx.message.text.trim();
+
+    // шаг 1 — шайбы
     if (session.step === 1) {
         const goals = parseInt(text);
         if (isNaN(goals)) return ctx.reply("Введите число шайб (например: 3)");
@@ -49,7 +62,7 @@ bot.on("text", async (ctx) => {
         return ctx.reply("🎯 Сколько сделал пасов?");
     }
 
-    // шаг 2 — ввод пасов
+    // шаг 2 — пасы
     if (session.step === 2) {
         const assists = parseInt(text);
         if (isNaN(assists))
@@ -58,7 +71,7 @@ bot.on("text", async (ctx) => {
         session.assists = assists;
         session.step = 3;
 
-        // показываем выбор даты (последние 7 дней)
+        // кнопки выбора даты (последние 7 дней)
         const today = new Date();
         const buttons = [];
         for (let i = 0; i < 7; i++) {
@@ -76,17 +89,21 @@ bot.on("text", async (ctx) => {
     }
 });
 
-// обработка inline-кнопок
+// --------------------
+// Обработка callback_query
+// --------------------
 bot.on("callback_query", async (ctx) => {
     const userId = ctx.from.id;
     const session = sessions[userId];
     const data = ctx.callbackQuery.data;
 
+    // показать статистику
     if (data === "stats") {
         await ctx.answerCbQuery();
         return showStats(ctx);
     }
 
+    // назад
     if (data === "back") {
         await ctx.answerCbQuery();
         return ctx.editMessageText(
@@ -94,7 +111,7 @@ bot.on("callback_query", async (ctx) => {
             Markup.inlineKeyboard([
                 [Markup.button.callback("➕ Добавить игру", "add")],
                 [Markup.button.callback("📊 Показать статистику", "stats")],
-            ])
+            ]),
         );
     }
 
@@ -103,7 +120,7 @@ bot.on("callback_query", async (ctx) => {
         return ctx.reply("Сначала начни добавление через /start");
     }
 
-    // шаг 3 — выбор даты
+    // выбор даты
     if (data.startsWith("day_")) {
         session.game_day = data.replace("day_", "");
         session.step = 4;
@@ -116,13 +133,36 @@ bot.on("callback_query", async (ctx) => {
                     Markup.button.callback("✅ Да, записать", "confirm"),
                     Markup.button.callback("🔁 Нет, заново", "restart"),
                 ],
-            ])
+            ]),
         );
     }
 
     // подтверждение
     if (data === "confirm") {
         await ctx.answerCbQuery();
+
+        let avatarUrl = null;
+        try {
+            // Берём первые 1-2 фото пользователя
+            const photos = await ctx.telegram.getUserProfilePhotos(
+                userId,
+                0,
+                1,
+            );
+
+            if (photos.total_count > 0 && photos.photos.length > 0) {
+                // Берём максимальное разрешение первой фотографии
+                const sizes = photos.photos[0]; // массив размеров
+                const largest = sizes[sizes.length - 1]; // последнее = max size
+                const fileId = largest.file_id;
+
+                // Получаем путь к файлу на серверах Telegram
+                const file = await ctx.telegram.getFile(fileId);
+                avatarUrl = `https://api.telegram.org/file/bot${process.env.BOT_TOKEN}/${file.file_path}`;
+            }
+        } catch (err) {
+            console.error("Не удалось получить аватарку:", err);
+        }
 
         const { error } = await supabase.from("stats").insert([
             {
@@ -132,6 +172,7 @@ bot.on("callback_query", async (ctx) => {
                 goals: session.goals,
                 assists: session.assists,
                 game_day: session.game_day,
+                avatar_url: avatarUrl,
             },
         ]);
 
@@ -146,10 +187,10 @@ bot.on("callback_query", async (ctx) => {
                     [
                         Markup.button.callback(
                             "📊 Посмотреть статистику",
-                            "stats"
+                            "stats",
                         ),
                     ],
-                ])
+                ]),
             );
         }
 
@@ -164,20 +205,20 @@ bot.on("callback_query", async (ctx) => {
     }
 });
 
-// показать статистику
+// --------------------
+// Функция показа статистики
+// --------------------
 async function showStats(ctx) {
     try {
         const { data, error } = await supabase.from("stats").select("*");
         if (error) throw error;
-
         if (!data || data.length === 0)
             return ctx.editMessageText("📊 Статистика пока пуста.");
 
         const grouped = {};
         data.forEach((item) => {
-            const tgId = item.tg_id;
-            if (!grouped[tgId]) {
-                grouped[tgId] = {
+            if (!grouped[item.tg_id]) {
+                grouped[item.tg_id] = {
                     name: item.name,
                     username: item.username || "—",
                     goals: 0,
@@ -185,17 +226,16 @@ async function showStats(ctx) {
                     games: 0,
                 };
             }
-            grouped[tgId].goals += Number(item.goals) || 0;
-            grouped[tgId].assists += Number(item.assists) || 0;
-            grouped[tgId].games += 1;
+            grouped[item.tg_id].goals += Number(item.goals) || 0;
+            grouped[item.tg_id].assists += Number(item.assists) || 0;
+            grouped[item.tg_id].games += 1;
         });
 
         const sorted = Object.values(grouped).sort((a, b) => b.goals - a.goals);
+
         let msg = "🏒 Топ игроков:\n\n";
         sorted.forEach((p, i) => {
-            msg += `${i + 1}. ${p.name} (@${p.username}) — 🏒 ${p.goals}, 🎯 ${
-                p.assists
-            }, 🕹 ${p.games}\n`;
+            msg += `${i + 1}. ${p.name} (@${p.username}) — 🏒 ${p.goals}, 🎯 ${p.assists}, 🕹 ${p.games}\n`;
         });
 
         await ctx.editMessageText(msg, {
@@ -209,11 +249,17 @@ async function showStats(ctx) {
     }
 }
 
-bot.launch();
-console.log("✅ Бот запущен и готов!");
+// --------------------
+// Старт бота
+// --------------------
+(async () => {
+    try {
+        await bot.telegram.deleteWebhook();
+        console.log("✅ Webhook удалён, бот будет работать через polling");
 
-// Фейковый сервер для Render
-http.createServer((req, res) => res.end("Bot is running")).listen(
-    process.env.PORT || 3000,
-    () => console.log("Слушаем порт", process.env.PORT || 3000)
-);
+        await bot.launch();
+        console.log("✅ Bot is running (polling)");
+    } catch (err) {
+        console.error("❌ Ошибка запуска бота:", err);
+    }
+})();
